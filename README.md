@@ -138,3 +138,15 @@ game/
 | Character | `src/character.js` | Drop a rigged `assets/krishna.glb` (clips idle/walk/run/jump/fly…) to replace the procedural figure |
 
 Textures in `assets/tex/` are CC0 from [Poly Haven](https://polyhaven.com); `waternormals.jpg` is from the three.js examples (MIT).
+
+## License
+
+**Source-available, noncommercial.** Vraj Leela is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE).
+
+- ✅ Free to play, study, modify, share and contribute to, for personal, educational, research, religious, charitable and other **noncommercial** purposes
+- ❌ **No commercial use**: you may not sell it, or use it or derivatives in a paid product or service, without written permission from the maintainer
+- Third-party parts keep their own licenses: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+
+Because commercial use is restricted, this is "source-available" rather than OSI "open source". Contributions are very welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Required Notice: Copyright (c) 2026 sayout-de003 and the Vraj Leela contributors (https://github.com/sayout-de003/vrajlala)
