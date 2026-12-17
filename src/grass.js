@@ -84,8 +84,12 @@ export function createGrass(scene, maps, quality = 'high') {
           float push = smoothstep(1.7, .2, pd) * step(abs(uPlayer.y - th), 2.2);
           vT = position.y;
           vec3 tip = mix(vec3(.30,.52,.12), vec3(.58,.62,.22), uDry * .6 + nz * .25);
+          // GodotGrass-inspired wildflower accents & wind-gust sheen
+          float flower = step(0.965, aRand.w) * smoothstep(0.65, 1.0, position.y);
+          tip = mix(tip, mix(vec3(.95,.78,.22), vec3(.95,.55,.65), step(0.5, aRand.x)), flower);
           vec3 base = vec3(.05,.12,.03);
-          vGrass = mix(base, tip * (mk.rgb * 1.6 + .2), pow(position.y, .9)) * (.85 + aRand.y * .3);
+          float gustTint = 0.88 + smoothstep(0.25, 0.85, gust) * 0.28;
+          vGrass = mix(base, tip * (mk.rgb * 1.6 + .2), pow(position.y, .9)) * (.85 + aRand.y * .3) * gustTint;
         `)
         .replace('#include <begin_vertex>', `
           vec3 transformed = position;

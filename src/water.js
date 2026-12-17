@@ -49,7 +49,8 @@ function rippleSim() {
 
 export function createWater(scene, { normals, maps, sunDir, waterY, kaliya, quality }) {
   const sim = rippleSim();
-  const geo = new THREE.PlaneGeometry(900, 900, 1, 1); geo.rotateX(-Math.PI / 2);
+  const segs = quality === 'high' ? 96 : quality === 'medium' ? 64 : 32;
+  const geo = new THREE.PlaneGeometry(900, 900, segs, segs); geo.rotateX(-Math.PI / 2);
   const res = quality === 'high' ? 1024 : quality === 'medium' ? 512 : 256;
   const water = new Water(geo, {
     textureWidth: res, textureHeight: res, waterNormals: normals,
@@ -63,10 +64,27 @@ export function createWater(scene, { normals, maps, sunDir, waterY, kaliya, qual
     uRip: { value: null }, uRipO: { value: new THREE.Vector2() }, uRipSpan: { value: SPAN },
     uPoison: { value: 1 }, uKaliya: { value: new THREE.Vector2(kaliya.x, kaliya.z) }, uStorm: { value: 0 }, uCosmic: { value: 0 },
   });
+  // GodotOceanWaves-inspired multi-octave Gerstner swell displacement in vertex shader
+  water.material.vertexShader = water.material.vertexShader
+    .replace('uniform mat4 textureMatrix;', `uniform mat4 textureMatrix;
+      uniform float time, uStorm;
+      varying float vWaveCrest;`)
+    .replace('vec4 worldPosition = modelMatrix * vec4( position, 1.0 );', `
+      vec3 wp = (modelMatrix * vec4( position, 1.0 )).xyz;
+      float amp = 0.08 + uStorm * 0.24;
+      float w1 = sin(dot(wp.xz, vec2(0.14, 0.09)) + time * 1.45);
+      float w2 = sin(dot(wp.xz, vec2(-0.11, 0.17)) + time * 1.92);
+      float w3 = sin(dot(wp.xz, vec2(0.26, -0.19)) + time * 2.55);
+      float disp = (w1 * 0.5 + w2 * 0.35 + w3 * 0.15) * amp;
+      vWaveCrest = clamp((w1 * 0.5 + w2 * 0.35 + w3 * 0.15) * 0.5 + 0.5, 0.0, 1.0);
+      vec3 displaced = position + vec3(0.0, disp, 0.0);
+      vec4 worldPosition = modelMatrix * vec4( displaced, 1.0 );`)
+    .replace('vec4 mvPosition =  modelViewMatrix * vec4( position, 1.0 );', 'vec4 mvPosition = modelViewMatrix * vec4( displaced, 1.0 );');
   const fs = water.material.fragmentShader;
   water.material.fragmentShader = fs
     .replace('uniform vec3 waterColor;', `uniform vec3 waterColor;
-      uniform sampler2D uHeight, uRip; uniform float uWorld, uWaterY, uPoison, uStorm, uCosmic, uRipSpan; uniform vec2 uKaliya, uRipO;`)
+      uniform sampler2D uHeight, uRip; uniform float uWorld, uWaterY, uPoison, uStorm, uCosmic, uRipSpan; uniform vec2 uKaliya, uRipO;
+      varying float vWaveCrest;`)
     .replace('vec3 surfaceNormal = normalize( noise.xzy * vec3( 1.5, 1.0, 1.5 ) );', `
       vec3 surfaceNormal = normalize( noise.xzy * vec3( 1.5, 1.0, 1.5 ) );
       vec2 ruv = (worldPosition.xz - uRipO) / uRipSpan + .5;
@@ -79,13 +97,20 @@ export function createWater(scene, { normals, maps, sunDir, waterY, kaliya, qual
     .replace('gl_FragColor = vec4( outgoingLight, alpha );', `
       vec2 huv = (worldPosition.xz + uWorld * .5) / uWorld;
       float depth = max(0., uWaterY - texture2D(uHeight, huv).r);
-      vec3 shallow = vec3(.07, .17, .15), deep = vec3(.01, .045, .065);
+      vec3 shallow = vec3(.07, .19, .17), deep = vec3(.01, .045, .07);
       vec3 absorb = mix(shallow, deep, smoothstep(.0, 3.2, depth));
       outgoingLight = outgoingLight * .5 + absorb * .8;
+      // Subsurface scattering through backlit wave crests
+      vec3 viewDir = normalize(cameraPosition - worldPosition.xyz);
+      float sss = pow(max(0.0, dot(viewDir, -sunDirection)), 4.0) * vWaveCrest * smoothstep(0.2, 2.5, depth);
+      outgoingLight += vec3(0.06, 0.28, 0.24) * sss * (1.0 - uStorm * 0.6) * 0.9;
       float n1 = texture2D(normalSampler, worldPosition.xz * .045 + vec2(time * .015, time * .01)).g;
       float band = sin(depth * 22. - time * 1.6 + n1 * 6.);
       float foam = smoothstep(.45, 0., depth) * smoothstep(.55, .95, band * .5 + .5 + n1 * .4 - .2) * .7;
       foam += smoothstep(.12, 0., depth) * .6;
+      // Open-water whitecap foam on steep crests (stronger in storm)
+      float crestFoam = smoothstep(0.76 - uStorm * 0.22, 0.96, vWaveCrest + n1 * 0.22) * smoothstep(0.5, 2.0, depth) * (0.2 + uStorm * 0.65);
+      foam += crestFoam;
       outgoingLight = mix(outgoingLight, vec3(.92, .95, .96), clamp(foam, 0., 1.) * .75);
       float k = uPoison * smoothstep(46., 20., length(worldPosition.xz - uKaliya));
       vec3 pz = mix(vec3(.09, .02, .10), vec3(.18, .30, .05), n1);

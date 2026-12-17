@@ -16,8 +16,15 @@ export class FX {
     this.geo = g;
     const m = new THREE.ShaderMaterial({
       uniforms: { uMap: { value: glowTexture() } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, vertexColors: true,
-      vertexShader: `attribute float size;varying vec3 vC;void main(){vC=color;vec4 mv=modelViewMatrix*vec4(position,1.);gl_Position=projectionMatrix*mv;gl_PointSize=size*(300./-mv.z);}`,
-      fragmentShader: `uniform sampler2D uMap;varying vec3 vC;void main(){float a=texture2D(uMap,gl_PointCoord).a;gl_FragColor=vec4(vC*a*1.6,a);}`,
+      vertexShader: `attribute float size; varying vec3 vC; void main(){ vC = color; vec4 mv = modelViewMatrix * vec4(position, 1.); gl_Position = projectionMatrix * mv; gl_PointSize = clamp(size * (320. / max(-mv.z, 0.5)), 1.0, 96.0); }`,
+      fragmentShader: `uniform sampler2D uMap; varying vec3 vC; void main(){
+        vec2 uv = gl_PointCoord;
+        float a = texture2D(uMap, uv).a;
+        // Effekseer / VFX-sketchbook inspired hot core + soft halo
+        float core = smoothstep(0.28, 0.0, length(uv - 0.5));
+        vec3 col = mix(vC, vec3(1.0, 0.97, 0.9), core * 0.65);
+        gl_FragColor = vec4(col * a * 1.75, a);
+      }`,
     });
     this.points = new THREE.Points(g, m); this.points.frustumCulled = false; scene.add(this.points);
     for (let i = 0; i < N; i++) this.p[i * 3 + 1] = -9999;

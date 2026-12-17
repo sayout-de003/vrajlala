@@ -131,15 +131,22 @@ function pine(seed, H) {
 }
 
 function foliageMat(map, color, time) {
-  const m = new THREE.MeshStandardMaterial({ map, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.8, envMapIntensity: 0.6, color });
+  const m = new THREE.MeshStandardMaterial({ map, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.78, envMapIntensity: 0.65, color });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = time;
-    sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', '').replace('normal = normal * faceDirection;', ''));
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', '').replace('normal = normal * faceDirection;', ''))
+      .replace('#include <opaque_fragment>', `
+        // cosmo_tree_gen-inspired sunlit canopy translucency
+        vec3 leafGlow = diffuseColor.rgb * vec3(0.22, 0.28, 0.08) * max(0.0, normal.y * 0.5 + 0.5);
+        outgoingLight += leafGlow;
+        #include <opaque_fragment>`);
     sh.vertexShader = 'uniform float uTime;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
       vec3 ip = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
       float sw = sin(uTime * 1.3 + ip.x * .07 + position.y * .4) * .5 + sin(uTime * 2.7 + ip.z * .11 + position.x) * .25;
-      float hk = max(position.y - 2., 0.) * .045;
-      transformed.x += sw * hk; transformed.z += sw * hk * .7;`);
+      float flutter = sin(uTime * 5.2 + position.x * 3.1 + position.z * 2.7 + ip.x) * 0.06;
+      float hk = max(position.y - 2., 0.) * .048;
+      transformed.x += sw * hk + flutter; transformed.z += sw * hk * .7 + flutter * 0.7;`);
   };
   return m;
 }

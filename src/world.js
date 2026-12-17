@@ -272,6 +272,48 @@ export async function createWorld(scene, renderer, onProgress = () => {}, opts =
   }));
   sky.renderOrder = -1; sky.frustumCulled = false; scene.add(sky);
   W.sky = sky;
+
+  /* volumetric clouds (SunshineClouds2 / Sky3D inspired: multi-sample raymarched cumulus with Henyey-Greenstein silver lining) */
+  const cloudU = { uTime: { value: 0 }, uSun: { value: sunDir }, uStorm: { value: 0 }, uGloom: { value: 0 }, uCosmic: { value: 0 }, uFlash: { value: 0 }, uOpacity: { value: 1 } };
+  const clouds = new THREE.Mesh(new THREE.SphereGeometry(1400, 32, 16), new THREE.ShaderMaterial({
+    uniforms: cloudU, side: THREE.BackSide, depthWrite: false, fog: false, transparent: true,
+    vertexShader: `varying vec3 vDir; void main(){ vDir = position; vec4 p = modelViewMatrix * vec4(position, 1.); gl_Position = projectionMatrix * p; gl_Position.z = gl_Position.w * 0.9999; }`,
+    fragmentShader: NOISE + `
+      varying vec3 vDir;
+      uniform float uTime, uStorm, uGloom, uCosmic, uFlash, uOpacity;
+      uniform vec3 uSun;
+      float cloudDensity(vec2 p, float cov) {
+        vec2 drift = vec2(uTime * 0.012, uTime * 0.005);
+        float base = fbm(p * 0.35 + drift);
+        float detail = fbm(p * 1.15 - drift * 1.6);
+        float d = base * 0.72 + detail * 0.28;
+        return smoothstep(1.0 - cov, 1.0 - cov + 0.36, d);
+      }
+      void main() {
+        vec3 d = normalize(vDir);
+        if (d.y < 0.01) discard;
+        float horiz = smoothstep(0.01, 0.22, d.y);
+        vec2 uv = d.xz / (d.y + 0.16);
+        float cov = mix(0.46, 0.86, max(uStorm, uGloom * 0.7));
+        float dens = cloudDensity(uv, cov);
+        if (dens < 0.01) discard;
+        // Beer-Lambert self-shadowing along sun direction
+        vec2 sunStep = (uSun.xz / (max(uSun.y, 0.15) + 0.16)) * 0.18;
+        float dSun = cloudDensity(uv + sunStep, cov) * 0.65 + cloudDensity(uv + sunStep * 2.2, cov) * 0.35;
+        float beer = exp(-dSun * 2.1);
+        float cosTheta = dot(d, uSun);
+        float g = 0.72;
+        float hg = (1.0 - g * g) / (4.0 * 3.14159 * pow(max(0.05, 1.0 + g * g - 2.0 * g * cosTheta), 1.5));
+        vec3 sunCol = mix(vec3(1.0, 0.86, 0.66), vec3(0.45, 0.5, 0.62), uStorm);
+        vec3 ambCol = mix(vec3(0.48, 0.56, 0.72), vec3(0.14, 0.16, 0.24), max(uStorm, uGloom));
+        vec3 lit = mix(ambCol, sunCol * (1.25 + clamp(hg, 0.0, 2.5) * 0.55), clamp(beer * 0.85 + 0.15, 0.0, 1.0));
+        lit += vec3(0.75, 0.85, 1.0) * uFlash * (0.4 + dens * 0.9);
+        float alpha = dens * horiz * uOpacity * (1.0 - uCosmic * 0.85) * mix(0.82, 0.96, uStorm);
+        gl_FragColor = vec4(lit, clamp(alpha, 0.0, 0.95));
+      }`,
+  }));
+  clouds.renderOrder = -1; clouds.frustumCulled = false; scene.add(clouds);
+  W.clouds = clouds;
   onProgress(0.1, 'Stretching the canvas…'); await nextFrame();
 
   /* terrain */
@@ -287,19 +329,27 @@ export async function createWorld(scene, renderer, onProgress = () => {}, opts =
   const tset = ['leafy_grass', 'dirt_floor', 'rock_face', 'coast_sand_01', 'red_sandstone_pavement'];
   tmat.onBeforeCompile = (sh) => {
     tset.forEach((k, i) => { sh.uniforms['tC' + i] = { value: TEX[k].map }; sh.uniforms['tN' + i] = { value: TEX[k].normal }; });
-    sh.vertexShader = 'attribute vec4 splat; attribute float pave; varying vec4 vSplat; varying float vPave; varying vec3 vWP;\n' + sh.vertexShader
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\n vSplat = splat; vPave = pave; vWP = (modelMatrix * vec4(position, 1.)).xyz;');
-    sh.fragmentShader = 'uniform sampler2D tC0,tC1,tC2,tC3,tC4,tN0,tN1,tN2,tN3,tN4; varying vec4 vSplat; varying float vPave; varying vec3 vWP;\n' + sh.fragmentShader
+    sh.vertexShader = 'attribute vec4 splat; attribute float pave; varying vec4 vSplat; varying float vPave; varying vec3 vWP; varying vec3 vWN;\n' + sh.vertexShader
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n vSplat = splat; vPave = pave; vWP = (modelMatrix * vec4(position, 1.)).xyz; vWN = normalize(mat3(modelMatrix) * normal);');
+    sh.fragmentShader = 'uniform sampler2D tC0,tC1,tC2,tC3,tC4,tN0,tN1,tN2,tN3,tN4; varying vec4 vSplat; varying float vPave; varying vec3 vWP; varying vec3 vWN;\n' + sh.fragmentShader
       .replace('#include <map_fragment>', `
         vec2 uA = vWP.xz * .22, uB = vWP.xz * .047, uR = vWP.xz * .09, uP = vWP.xz * .125;
+        // Terrain3D-inspired slope-based auto-rock + triplanar rock projection on steep cliffs
+        float slope = smoothstep(0.28, 0.58, 1.0 - max(vWN.y, 0.0));
         vec4 W4 = vSplat;
+        W4.z = max(W4.z, slope);
+        float wsum = W4.x + W4.y + W4.z + W4.w + 1e-4;
+        W4 /= wsum;
         vec3 cg = mix(texture2D(tC0, uA).rgb, texture2D(tC0, uB).rgb, .45);
         vec3 cd = mix(texture2D(tC1, uA).rgb, texture2D(tC1, uB).rgb, .4);
-        vec3 cr = texture2D(tC2, uR).rgb, cs = texture2D(tC3, uA).rgb, cp = texture2D(tC4, uP).rgb;
-        vec3 tcol = cg * vec3(.8, .95, .7) * W4.x + cd * W4.y + cr * W4.z + cs * W4.w;
+        vec3 triW = abs(vWN); triW = pow(triW, vec3(4.0)); triW /= (triW.x + triW.y + triW.z + 1e-4);
+        vec3 cr = texture2D(tC2, vWP.zy * .09).rgb * triW.x + texture2D(tC2, uR).rgb * triW.y + texture2D(tC2, vWP.xy * .09).rgb * triW.z;
+        vec3 cs = texture2D(tC3, uA).rgb, cp = texture2D(tC4, uP).rgb;
+        float macro = 0.92 + 0.16 * sin(vWP.x * 0.031) * cos(vWP.z * 0.029);
+        vec3 tcol = (cg * vec3(.8, .95, .7) * W4.x + cd * W4.y + cr * W4.z + cs * W4.w) * macro;
         tcol = mix(tcol, cp * vec3(1.05, .85, .75), vPave);
         diffuseColor.rgb *= tcol;`)
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = roughness * (1. - W4.z * .12 - vPave * .2);')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = roughness * (1. - W4.z * .14 - vPave * .22);')
       .replace('#include <normal_fragment_maps>', `
         vec3 nm = (texture2D(tN0, uA).xyz * W4.x + texture2D(tN1, uA).xyz * W4.y + texture2D(tN2, uR).xyz * W4.z + texture2D(tN3, uA).xyz * W4.w) * 2. - 1.;
         nm = mix(nm, texture2D(tN4, uP).xyz * 2. - 1., vPave);
@@ -754,13 +804,14 @@ export async function createWorld(scene, renderer, onProgress = () => {}, opts =
 
   W.update = (t, dt, camPos, focus) => {
     W._focus = focus;
-    skyU.uTime.value = t; windU.value = t; W.water.update(dt, st, renderer, focus); W.flies.uniforms.uTime.value = t; beacon.material.uniforms.uTime.value = t;
+    skyU.uTime.value = t; cloudU.uTime.value = t; windU.value = t; W.water.update(dt, st, renderer, focus); W.flies.uniforms.uTime.value = t; beacon.material.uniforms.uTime.value = t;
     const k = 1 - Math.exp(-dt * 0.8);
     st.storm += (st.stormT - st.storm) * k; st.gloom += (st.gloomT - st.gloom) * k * 0.7; st.cosmic += (st.cosmicT - st.cosmic) * k * 0.8;
     st.poison += (st.poisonT - st.poison) * k * 0.7; st.rainbow += (st.rainbowT - st.rainbow) * k * 0.6;
     if (Math.abs(st.bloom - st.bloomT) > 0.002) { st.bloom += (st.bloomT - st.bloom) * k * 0.6; W.setBloom(st.bloom); }
     st.flash = Math.max(0, st.flash - dt * 3);
     skyU.uStorm.value = st.storm; skyU.uCosmic.value = st.cosmic; skyU.uOver.value = W.painterly ? 1 : Math.min(1, Math.max(st.storm, st.cosmic, st.gloom) * 1.1); skyU.uFlash.value = st.flash; skyU.uGloom.value = st.gloom;
+    cloudU.uStorm.value = st.storm; cloudU.uGloom.value = st.gloom; cloudU.uCosmic.value = st.cosmic; cloudU.uFlash.value = st.flash; cloudU.uOpacity.value = W.painterly ? 0.35 : 1.0;
     scene.fog.color.copy(fogBase).lerp(fogGloom, st.gloom).lerp(fogStorm, st.storm).lerp(fogCosmic, st.cosmic);
     scene.fog.density = (W.painterly ? 0.0028 : 0.0019) + st.storm * 0.004 + st.gloom * 0.009;
     sun.intensity = (3.2 * (1 - st.storm * 0.75) * (1 - st.cosmic * 0.6) * (1 - st.gloom * 0.8)) + st.flash * 6;

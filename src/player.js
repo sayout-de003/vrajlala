@@ -13,6 +13,7 @@ export class Player {
     this.locked = false; this.poseOverride = null;
     this.health = 5; this.maxHealth = 5; this.inv = 0; this.sinceHurt = 99; this.regen = 0;
     this.state = 'idle'; this.phase = 0; this.fluteT = 0; this.danceT = 0; this.onWater = false;
+    this.coyote = 0; this.jumpBuf = 0;
     this.events = {};
   }
   get chest() { return this._c || (this._c = new THREE.Vector3()), this._c.set(this.pos.x, this.pos.y + 1.0, this.pos.z); }
@@ -40,11 +41,13 @@ export class Player {
     const run = active && input.down('ShiftLeft', 'ShiftRight', 'Run');
     if (active && this.fluteT > 0.3 && ml > 0.1) this.fluteT = 0;
 
-    if (active && input.consume('Space', 'Jump')) {
-      if (this.onGround) { this.vel.y = 11; this.jumps = 1; this.onGround = false; this.events.jump?.(1); }
+    if (this.onGround) this.coyote = 0.14; else this.coyote = Math.max(0, this.coyote - dt);
+    if (active && input.consume('Space', 'Jump')) this.jumpBuf = 0.14; else this.jumpBuf = Math.max(0, this.jumpBuf - dt);
+    if (this.jumpBuf > 0) {
+      if (this.onGround || this.coyote > 0) { this.vel.y = 11; this.jumps = 1; this.onGround = false; this.coyote = 0; this.jumpBuf = 0; this.events.jump?.(1); }
       else if (!this.flying) {
-        if (this.jumps < 2) { this.vel.y = 10; this.jumps = 2; this.events.jump?.(2); }
-        else if (this.canFly) { this.flying = true; this.jumps = 3; this.events.fly?.(); }
+        if (this.jumps < 2) { this.vel.y = 10; this.jumps = 2; this.jumpBuf = 0; this.events.jump?.(2); }
+        else if (this.canFly) { this.flying = true; this.jumps = 3; this.jumpBuf = 0; this.events.fly?.(); }
       }
     }
     if (active && this.flying && input.consume('KeyF')) this.flying = false;
